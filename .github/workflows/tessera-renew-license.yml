@@ -34,23 +34,23 @@ on:
         required: false
         default: "0"
         type: string
-      nickname:
-        description: "Friendly name"
+      nickname_enc:
+        description: "Friendly name (RSA-OAEP-256 encrypted, base64)"
         required: false
         default: ""
         type: string
-      customer_email:
-        description: "Customer email for delivery"
+      customer_email_enc:
+        description: "Customer email for delivery (RSA-OAEP-256 encrypted, base64)"
         required: false
         default: ""
         type: string
-      stripe_subscription_id:
-        description: "Stripe subscription ID"
+      stripe_subscription_id_enc:
+        description: "Stripe subscription ID (encrypted)"
         required: false
         default: ""
         type: string
-      stripe_customer_id:
-        description: "Stripe customer ID"
+      stripe_customer_id_enc:
+        description: "Stripe customer ID (encrypted)"
         required: false
         default: ""
         type: string
@@ -68,11 +68,67 @@ jobs:
       INPUT_TIER: ${{ inputs.tier }}
       INPUT_DURATION_DAYS: ${{ inputs.duration_days }}
       INPUT_FEATURES: ${{ inputs.features }}
-      INPUT_NICKNAME: ${{ inputs.nickname }}
-      INPUT_CUSTOMER_EMAIL: ${{ inputs.customer_email }}
-      INPUT_STRIPE_SUBSCRIPTION_ID: ${{ inputs.stripe_subscription_id }}
-      INPUT_STRIPE_CUSTOMER_ID: ${{ inputs.stripe_customer_id }}
     steps:
+      # Customer PII (email, nickname, Stripe IDs) arrives RSA-OAEP-256
+      # encrypted (base64) because workflow_dispatch inputs and logs are public
+      # on this repo. It is decrypted with the TESSERA_PII_PRIVATE_KEY secret,
+      # masked immediately, and only then exported to later steps via
+      # $GITHUB_ENV. Plaintext never appears in inputs, job env or logs.
+      # This MUST stay the first step.
+      - name: Decrypt customer PII
+        env:
+          PII_PRIVATE_KEY: ${{ secrets.TESSERA_PII_PRIVATE_KEY }}
+          ENC_NICKNAME: ${{ inputs.nickname_enc }}
+          ENC_CUSTOMER_EMAIL: ${{ inputs.customer_email_enc }}
+          ENC_STRIPE_SUBSCRIPTION_ID: ${{ inputs.stripe_subscription_id_enc }}
+          ENC_STRIPE_CUSTOMER_ID: ${{ inputs.stripe_customer_id_enc }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEYFILE="$(mktemp)"
+          trap 'shred -u "$KEYFILE" 2>/dev/null || rm -f "$KEYFILE"' EXIT
+          printf '%s\n' "$PII_PRIVATE_KEY" > "$KEYFILE"
+          for NAME in NICKNAME CUSTOMER_EMAIL STRIPE_SUBSCRIPTION_ID STRIPE_CUSTOMER_ID; do
+            ENC_VAR="ENC_${NAME}"
+            ENC="${!ENC_VAR:-}"
+            if [ -z "$ENC" ]; then
+              echo "INPUT_${NAME}=" >> "$GITHUB_ENV"
+              continue
+            fi
+            if [ -z "$PII_PRIVATE_KEY" ]; then
+              echo "::error::TESSERA_PII_PRIVATE_KEY secret is not set"
+              exit 1
+            fi
+            if ! VALUE="$(printf '%s' "$ENC" | base64 -d 2>/dev/null \
+                | openssl pkeyutl -decrypt -inkey "$KEYFILE" \
+                    -pkeyopt rsa_padding_mode:oaep \
+                    -pkeyopt rsa_oaep_md:sha256 \
+                    -pkeyopt rsa_mgf1_md:sha256 2>/dev/null)"; then
+              echo "::error::could not decrypt input for ${NAME}"
+              exit 1
+            fi
+            [ -z "$VALUE" ] && { echo "INPUT_${NAME}=" >> "$GITHUB_ENV"; continue; }
+            # Reject control characters (a newline would defeat add-mask and
+            # could inject into $GITHUB_ENV). Never print the value itself.
+            case "$VALUE" in
+              *[[:cntrl:]]*)
+                echo "::error::${NAME} contains control characters"
+                exit 1 ;;
+            esac
+            echo "::add-mask::$VALUE"
+            case "$NAME" in
+              NICKNAME) RE='^[^"`$\\]*$' ;;
+              CUSTOMER_EMAIL) RE='^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' ;;
+              STRIPE_SUBSCRIPTION_ID) RE='^sub_[A-Za-z0-9_]+$' ;;
+              STRIPE_CUSTOMER_ID) RE='^cus_[A-Za-z0-9_]+$' ;;
+            esac
+            if ! printf '%s' "$VALUE" | grep -qE "$RE"; then
+              echo "::error::${NAME} has an invalid format"
+              exit 1
+            fi
+            printf 'INPUT_%s=%s\n' "$NAME" "$VALUE" >> "$GITHUB_ENV"
+          done
+
       - name: Validate inputs
         run: |
           if ! echo "$INPUT_FEATURES" | grep -qE '^[0-9]+$'; then
@@ -86,17 +142,6 @@ jobs:
           if [ "$INPUT_DURATION_DAYS" -gt 3650 ]; then
             echo "::error::duration_days exceeds maximum (3650)"
             exit 1
-          fi
-          if echo "$INPUT_NICKNAME" | grep -qE '["`$\\]'; then
-            echo "::error::nickname contains disallowed characters"
-            exit 1
-          fi
-          # Validate Stripe customer ID format (if provided) to prevent URL injection
-          if [ -n "$INPUT_STRIPE_CUSTOMER_ID" ]; then
-            if ! echo "$INPUT_STRIPE_CUSTOMER_ID" | grep -qE '^cus_[A-Za-z0-9]+$'; then
-              echo "::error::stripe_customer_id has invalid format"
-              exit 1
-            fi
           fi
 
       - name: Checkout
@@ -232,7 +277,7 @@ jobs:
           username: ${{ secrets.SMTP_USERNAME }}
           password: ${{ secrets.SMTP_PASSWORD }}
           subject: "Your License Has Been Renewed"
-          to: ${{ inputs.customer_email }}
+          to: ${{ env.INPUT_CUSTOMER_EMAIL }}
           from: ${{ secrets.SMTP_FROM || 'noreply@example.com' }}
           body: |
             Your subscription has renewed! Here's your new license key:

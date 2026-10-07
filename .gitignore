@@ -21,3 +21,4 @@ DerivedData/
 # Cloudflare Worker
 .wrangler/
 node_modules/
+!Tools/pii_public.pem

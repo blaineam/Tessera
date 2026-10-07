@@ -995,6 +995,37 @@ function setGenStatus(msg) {
     el.style.display = 'block';
 }
 
+// --- Workflow-dispatch PII encryption ---
+// Dispatch inputs and run logs are public on a public repo, so the customer
+// email / nickname are RSA-OAEP-256 encrypted to the workflow's
+// TESSERA_PII_PRIVATE_KEY secret before dispatch (same key as Tools/stripe_worker.js).
+const TESSERA_PII_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAuCoRniuMossO9vRCt8zH
+gN+WoQRjkcXskH6GZmZIYC6IL+cxIgNmIuz5umgpBAWLGCtGxh2XKT9sUsR2j/Vq
+AC1IaKf8aprfLyB/n9QTv8em0lTr6b1IVnM2rgpjgLZ3Smk+q1F5LoXQnulcENsu
+b1izWTMH2K3b9xgqTXIi5XAIyImHq9/h/9nDXQfdkufZM5jMs6ulxWsFVKRvK7Ad
+kKortDfS5gJsx67Y3WNkZsS7VVIugkJpgHkqxNZIQA2le9KI2P2lMvDD7jZUrKA3
+k3L2uDm3fCnSgryNEY0DGiwtMBBYLlg06VZQt6S4W9vP+DpgGimnxiRBtMFvNCbs
+ywM7W/ctmDINFM8vQCln7hOTY/YKpM8qrczkkeLINL70GBtTnZ+0K1PwwyFmI1Cp
+f3sbxR0HqqUYdEYGiYhXWJBc2eVS7m9oCd7DPtbZBJfmxNicMkb/at9smLxQnq/A
+0zxaCwMJtIdAP5MkgHCC/8hrxVyavWgPt8H7r3v9U+TlAgMBAAE=
+-----END PUBLIC KEY-----`;
+
+async function encryptPiiForDispatch(value) {
+    if (!value) return '';
+    const enc = new TextEncoder();
+    let chars = Array.from(value);
+    let bytes = enc.encode(value);
+    while (bytes.length > 318) { chars = chars.slice(0, -1); bytes = enc.encode(chars.join('')); }
+    const b64 = TESSERA_PII_PUBLIC_KEY.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+    const der = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey('spki', der, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, bytes));
+    let bin = '';
+    for (let i = 0; i < ct.length; i++) bin += String.fromCharCode(ct[i]);
+    return btoa(bin);
+}
+
 async function dispatchWorkflow(tier, durationDays, nickname, email) {
     const app = activeApp();
     const appSlug = app?.slug || 'default';
@@ -1010,8 +1041,8 @@ async function dispatchWorkflow(tier, durationDays, nickname, email) {
                 tier,
                 duration_days: String(durationDays),
                 features: '0',
-                nickname: nickname || '',
-                customer_email: email || ''
+                nickname_enc: await encryptPiiForDispatch(nickname || ''),
+                customer_email_enc: await encryptPiiForDispatch(email || '')
             }
         })
     });

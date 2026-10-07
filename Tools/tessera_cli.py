@@ -301,6 +301,33 @@ def cmd_inspect(args):
     print(f"\nRaw payload:\n{json.dumps(payload, indent=2)}")
 
 
+
+# ---------------------------------------------------------------------------
+# encrypt-pii — encrypt a value for a *_enc workflow_dispatch input
+# ---------------------------------------------------------------------------
+
+DEFAULT_PII_PUBLIC_KEY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pii_public.pem")
+
+
+def cmd_encrypt_pii(args):
+    """RSA-OAEP-256 encrypt (base64) so customer PII never appears in public
+    workflow inputs/logs. The workflow decrypts it with TESSERA_PII_PRIVATE_KEY."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    with open(args.public_key, "rb") as f:
+        pub = serialization.load_pem_public_key(f.read())
+    value = args.value if args.value is not None else sys.stdin.readline().rstrip("\n")
+    if not value:
+        print("")
+        return
+    ct = pub.encrypt(
+        value.encode("utf-8"),
+        padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None),
+    )
+    print(base64.b64encode(ct).decode("ascii"))
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -345,6 +372,11 @@ def main():
     ins = subparsers.add_parser("inspect", help="Show license info without verifying signature")
     ins.add_argument("--key", required=True, help="License key string (TESS-...)")
 
+    # -- encrypt-pii --
+    enc = subparsers.add_parser("encrypt-pii", help="Encrypt a value for a *_enc workflow input (reads stdin if no value)")
+    enc.add_argument("value", nargs="?", default=None, help="Plaintext (omit to read one line from stdin, keeping it out of shell history)")
+    enc.add_argument("--public-key", default=DEFAULT_PII_PUBLIC_KEY, help="RSA public key PEM (default: Tools/pii_public.pem)")
+
     args = parser.parse_args()
 
     commands = {
@@ -354,6 +386,7 @@ def main():
         "revoke": cmd_revoke,
         "sign-revocation-list": cmd_sign_revocation_list,
         "inspect": cmd_inspect,
+        "encrypt-pii": cmd_encrypt_pii,
     }
     commands[args.command](args)
 

@@ -24,6 +24,8 @@
  *   GITHUB_TOKEN           — GitHub PAT with repo + actions scope
  *   GITHUB_REPO            — e.g. "username/repo-with-tessera"
  *   GITHUB_WORKFLOW_ID     — e.g. "tessera-generate-license.yml"
+ *   TESSERA_APP            — app slug for the workflow `app` input (default: "ari")
+ *   TESSERA_PII_PUBLIC_KEY — optional PEM override for the PII encryption key
  *   TRIAL_SECRET           — Shared secret for trial + activation API authentication
  *   MAX_DEVICES            — Maximum devices per license (default: 3)
  *   ALLOWED_ORIGIN         — Allowed CORS origin (default: none — native apps don't need CORS)
@@ -661,7 +663,7 @@ async function handleCheckoutCompleted(session, env) {
 
 // Validate a Stripe resource ID format (e.g. sub_xxx, cus_xxx) to prevent URL path injection
 function isValidStripeId(id, prefix) {
-  return typeof id === "string" && new RegExp(`^${prefix}_[A-Za-z0-9]+$`).test(id);
+  return typeof id === "string" && new RegExp(`^${prefix}_[A-Za-z0-9_]+$`).test(id);
 }
 
 // Validate GitHub repo format (owner/repo) to prevent URL injection
@@ -712,14 +714,16 @@ async function handleInvoicePaid(invoice, env) {
       body: JSON.stringify({
         ref: "main",
         inputs: {
+          app: dispatchApp(env),
           previous_license_id: previousLicenseId,
           tier: metadata.tier,
           duration_days: durationDays,
           features: /^\d+$/.test(metadata.features) ? metadata.features : "0",
-          nickname,
-          customer_email: customerEmail,
-          stripe_subscription_id: invoice.subscription,
-          stripe_customer_id: isValidStripeId(invoice.customer, "cus") ? invoice.customer : ""
+          // PII is encrypted: dispatch inputs are public on this repo.
+          nickname_enc: await encryptPii(env, nickname),
+          customer_email_enc: await encryptPii(env, customerEmail),
+          stripe_subscription_id_enc: await encryptPii(env, invoice.subscription),
+          stripe_customer_id_enc: await encryptPii(env, isValidStripeId(invoice.customer, "cus") ? invoice.customer : "")
         }
       })
     }
@@ -734,6 +738,69 @@ async function handleSubscriptionCanceled(subscription, env) {
       console.log(`Subscription canceled, would auto-revoke ${metadata.license_id}`);
     }
   }
+}
+
+// ============================================================
+// Customer PII encryption for workflow_dispatch
+// ============================================================
+//
+// workflow_dispatch inputs and run logs are PUBLIC on a public repo, so customer
+// PII (email, nickname, Stripe IDs) is encrypted with RSA-OAEP (SHA-256, MGF1
+// SHA-256) before dispatch. Only the workflow can decrypt it, using the
+// TESSERA_PII_PRIVATE_KEY repo secret:
+//   base64 -d | openssl pkeyutl -decrypt -inkey key.pem \
+//     -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256
+// Override with the TESSERA_PII_PUBLIC_KEY env var (PEM) after rotating keys.
+const TESSERA_PII_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAuCoRniuMossO9vRCt8zH
+gN+WoQRjkcXskH6GZmZIYC6IL+cxIgNmIuz5umgpBAWLGCtGxh2XKT9sUsR2j/Vq
+AC1IaKf8aprfLyB/n9QTv8em0lTr6b1IVnM2rgpjgLZ3Smk+q1F5LoXQnulcENsu
+b1izWTMH2K3b9xgqTXIi5XAIyImHq9/h/9nDXQfdkufZM5jMs6ulxWsFVKRvK7Ad
+kKortDfS5gJsx67Y3WNkZsS7VVIugkJpgHkqxNZIQA2le9KI2P2lMvDD7jZUrKA3
+k3L2uDm3fCnSgryNEY0DGiwtMBBYLlg06VZQt6S4W9vP+DpgGimnxiRBtMFvNCbs
+ywM7W/ctmDINFM8vQCln7hOTY/YKpM8qrczkkeLINL70GBtTnZ+0K1PwwyFmI1Cp
+f3sbxR0HqqUYdEYGiYhXWJBc2eVS7m9oCd7DPtbZBJfmxNicMkb/at9smLxQnq/A
+0zxaCwMJtIdAP5MkgHCC/8hrxVyavWgPt8H7r3v9U+TlAgMBAAE=
+-----END PUBLIC KEY-----`;
+
+// RSA-3072 OAEP-SHA256 plaintext limit: 384 - 2*32 - 2 = 318 bytes.
+const PII_MAX_BYTES = 318;
+
+let piiKeyCache = null;
+
+async function importPiiPublicKey(env) {
+  const pem = env.TESSERA_PII_PUBLIC_KEY || TESSERA_PII_PUBLIC_KEY;
+  if (piiKeyCache && piiKeyCache.pem === pem) return piiKeyCache.key;
+  const b64 = pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  const der = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey(
+    "spki", der, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]
+  );
+  piiKeyCache = { pem, key };
+  return key;
+}
+
+/** Encrypt a PII string for a workflow_dispatch input. "" stays "". */
+async function encryptPii(env, value) {
+  if (!value) return "";
+  const enc = new TextEncoder();
+  let chars = Array.from(value);
+  let bytes = enc.encode(value);
+  while (bytes.length > PII_MAX_BYTES) {
+    chars = chars.slice(0, -1);
+    bytes = enc.encode(chars.join(""));
+  }
+  const key = await importPiiPublicKey(env);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "RSA-OAEP" }, key, bytes));
+  let bin = "";
+  for (let i = 0; i < ct.length; i++) bin += String.fromCharCode(ct[i]);
+  return btoa(bin);
+}
+
+// App slug for the workflow's required `app` input.
+function dispatchApp(env) {
+  const app = env.TESSERA_APP || "ari";
+  return /^[a-z0-9-]+$/.test(app) ? app : "ari";
 }
 
 // --- GitHub Action Trigger ---
@@ -756,13 +823,15 @@ async function triggerLicenseGeneration(env, params) {
       body: JSON.stringify({
         ref: "main",
         inputs: {
+          app: dispatchApp(env),
           tier: params.tier,
           duration_days: params.duration_days,
           features: params.features,
-          nickname: params.nickname,
-          customer_email: params.customer_email || "",
-          stripe_session_id: params.stripe_session_id || "",
-          stripe_customer_id: params.stripe_customer_id || ""
+          // PII is encrypted: dispatch inputs are public on this repo.
+          nickname_enc: await encryptPii(env, params.nickname),
+          customer_email_enc: await encryptPii(env, params.customer_email || ""),
+          stripe_session_id_enc: await encryptPii(env, params.stripe_session_id || ""),
+          stripe_customer_id_enc: await encryptPii(env, params.stripe_customer_id || "")
         }
       })
     }

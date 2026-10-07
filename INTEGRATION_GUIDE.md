@@ -164,6 +164,7 @@ To generate licenses from anywhere without your local machine:
 
 1. Add repository secrets:
    - `TESSERA_PRIVATE_KEY`: Contents of `private.pem`
+   - `TESSERA_PII_PRIVATE_KEY`: RSA private key that decrypts the `*_enc` customer-PII inputs (see README → Customer PII encryption)
    - `PAGES_REPO_TOKEN`: GitHub PAT with repo scope
 
 2. Copy `.github/workflows/tessera-generate-license.yml` to your repo

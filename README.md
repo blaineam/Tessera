@@ -95,6 +95,7 @@ Go to **Settings → Secrets and variables → Actions** and add:
 |--------|-------|
 | `TESSERA_PRIVATE_KEY` | Shared fallback private key (PEM) |
 | `TESSERA_PRIVATE_KEY_<APP>` | Per-app private key, e.g. `TESSERA_PRIVATE_KEY_ARI` (optional, overrides shared) |
+| `TESSERA_PII_PRIVATE_KEY` | RSA-3072 private key (PEM) that decrypts customer PII sent to the license workflows (see [Customer PII encryption](#customer-pii-encryption)) |
 
 And optionally (for email delivery):
 
@@ -183,6 +184,30 @@ The `Site/` directory is deployed automatically to GitHub Pages via the included
 - Click "+ New License" — keys are generated and optionally emailed
 
 **Via GitHub Actions UI**: go to Actions → "Tessera: Generate License" → Run workflow
+(the `*_enc` fields take ciphertext from `python3 Tools/tessera_cli.py encrypt-pii`, never plaintext)
+
+#### Customer PII encryption
+
+Workflow-dispatch inputs and run logs are public on a public repo, so the
+generate/renew workflows never take customer PII in plaintext. The dispatcher
+(Stripe worker, dashboard, or CLI) encrypts the email, nickname and Stripe IDs
+with RSA-OAEP (SHA-256) to the public key in `Tools/pii_public.pem` and sends
+them as `customer_email_enc`, `nickname_enc`, `stripe_*_enc` (base64). The
+workflow's first step decrypts them with the `TESSERA_PII_PRIVATE_KEY` secret,
+`::add-mask::`s each value before any other use, and passes them to later steps
+via `$GITHUB_ENV`.
+
+```bash
+# Encrypt one value (reads stdin so it stays out of shell history)
+python3 Tools/tessera_cli.py encrypt-pii
+
+# Rotate the key pair
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out pii.pem
+openssl pkey -in pii.pem -pubout -out Tools/pii_public.pem
+gh secret set TESSERA_PII_PRIVATE_KEY < pii.pem && rm -P pii.pem
+# then update TESSERA_PII_PUBLIC_KEY in Tools/stripe_worker.js and Site/dashboard.html
+# (or set the worker's TESSERA_PII_PUBLIC_KEY env var) and redeploy the worker
+```
 
 **Via CLI**:
 ```bash
@@ -340,6 +365,7 @@ Customer → Checkout Page → Stripe → Webhook → Cloudflare Worker → GitH
    npx wrangler secret put GITHUB_TOKEN
    npx wrangler secret put GITHUB_REPO        # yourname/tessera
    npx wrangler secret put GITHUB_WORKFLOW_ID  # tessera-generate-license.yml
+   npx wrangler secret put TESSERA_APP         # optional, app slug (default: ari)
    npx wrangler deploy
    ```
 4. **Add the webhook URL** in Stripe Dashboard → Webhooks:
