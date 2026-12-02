@@ -165,11 +165,15 @@ jobs:
 
       - name: Write private key
         env:
-          KEY_APP_SPECIFIC: ${{ secrets[format('TESSERA_PRIVATE_KEY_{0}', steps.appconfig.outputs.app_upper)] }}
+          # One line per app in the workflow's `app` choice list (no dynamic secrets[...] lookup,
+          # which would hand the runner every secret). Name: KEY_<APP_UPPER>.
+          KEY_ARI: ${{ secrets.TESSERA_PRIVATE_KEY_ARI }}
+          APP_UPPER: ${{ steps.appconfig.outputs.app_upper }}
           KEY_SHARED: ${{ secrets.TESSERA_PRIVATE_KEY }}
         run: |
           TMPKEY="$(mktemp)"
-          KEY_VALUE="${KEY_APP_SPECIFIC}"
+          KEY_VAR="KEY_${APP_UPPER}"
+          KEY_VALUE="${!KEY_VAR:-}"
           if [ -z "$KEY_VALUE" ]; then
             KEY_VALUE="${KEY_SHARED}"
           fi
