@@ -298,6 +298,7 @@ struct ActivationManager {
             return .failure(TesseraError.activationLimitReached(maxDevices: 0))
         }
         let requestHMAC = Self.requestHMACv2(
+            kind: String(path.split(separator: "/").last ?? ""),
             secret: secret,
             licenseID: licenseID,
             fingerprint: fingerprint,
@@ -342,8 +343,9 @@ struct ActivationManager {
 
     /// v2 request MAC. Binds the license ID and (for activation) a hash of the
     /// signed license key, so a seat cannot be claimed with just the shared secret.
-    /// message = "v2:<lid lowercased>:<fingerprint>:<app_id>:<timestamp>:<sha256hex(key) or empty>"
+    /// message = "v2:<kind>:<lid lowercased>:<fingerprint>:<app_id>:<timestamp>:<sha256hex(key) or empty>"
     static func requestHMACv2(
+        kind: String,
         secret: String,
         licenseID: String,
         fingerprint: String,
@@ -354,7 +356,7 @@ struct ActivationManager {
         let proof = licenseKey.map { key in
             SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         } ?? ""
-        let message = "v2:\(licenseID.lowercased()):\(fingerprint):\(appID):\(timestamp):\(proof)"
+        let message = "v2:\(kind):\(licenseID.lowercased()):\(fingerprint):\(appID):\(timestamp):\(proof)"
         let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: SymmetricKey(data: Data(secret.utf8)))
         return Data(mac).base64EncodedString()
     }

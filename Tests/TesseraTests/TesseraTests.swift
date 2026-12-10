@@ -106,23 +106,29 @@ final class TesseraTests: XCTestCase {
     // MARK: - Activation request v2
 
     func testRequestHMACv2BindsLicenseID() {
-        let a = ActivationManager.requestHMACv2(secret: "s", licenseID: "AAAA", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil)
-        let b = ActivationManager.requestHMACv2(secret: "s", licenseID: "BBBB", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil)
+        let a = ActivationManager.requestHMACv2(kind: "activate", secret: "s", licenseID: "AAAA", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil)
+        let b = ActivationManager.requestHMACv2(kind: "activate", secret: "s", licenseID: "BBBB", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil)
         XCTAssertNotEqual(a, b)
-        XCTAssertEqual(a, ActivationManager.requestHMACv2(secret: "s", licenseID: "aaaa", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil))
+        XCTAssertEqual(a, ActivationManager.requestHMACv2(kind: "activate", secret: "s", licenseID: "aaaa", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil))
     }
 
     func testRequestHMACv2BindsLicenseKeyAndSecret() {
-        let base = ActivationManager.requestHMACv2(secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.b")
-        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.c"))
-        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(secret: "t", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.b"))
-        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil))
+        let base = ActivationManager.requestHMACv2(kind: "activate", secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.b")
+        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(kind: "activate", secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.c"))
+        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(kind: "activate", secret: "t", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.b"))
+        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(kind: "activate", secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil))
+    }
+
+    func testRequestHMACv2BindsAction() {
+        let a = ActivationManager.requestHMACv2(kind: "check", secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil)
+        let d = ActivationManager.requestHMACv2(kind: "deactivate", secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil)
+        XCTAssertNotEqual(a, d)
     }
 
     func testRequestHMACv2MatchesWorkerVector() {
         // Same vector is asserted by Tools/test/activation.test.mjs (cross-implementation check).
-        let mac = ActivationManager.requestHMACv2(secret: "test-secret", licenseID: "11111111-2222-3333-4444-555555555555", fingerprint: String(repeating: "a", count: 64), appID: "com.example.app", timestamp: "1700000000", licenseKey: "TESS-x.y")
-        XCTAssertEqual(mac, "BxN44ktDzSWHSlhbDQ7otG7lZCt9w6DVcNlF8F09i2g=")
+        let mac = ActivationManager.requestHMACv2(kind: "activate", secret: "test-secret", licenseID: "11111111-2222-3333-4444-555555555555", fingerprint: String(repeating: "a", count: 64), appID: "com.example.app", timestamp: "1700000000", licenseKey: "TESS-x.y")
+        XCTAssertEqual(mac, "0Y0lB0VIkIj+2vb1KrvnW4yw3wOfGwGkXja2qGCpG2w=")
     }
 
     func testRequestBodyEncodesVersionAsNumber() throws {

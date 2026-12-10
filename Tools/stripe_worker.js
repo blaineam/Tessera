@@ -316,7 +316,7 @@ async function verifyRequestHMAC(fingerprint, appId, timestamp, providedHMAC, se
 //
 // v2 binds license_id into the request HMAC and, for /activation/activate,
 // proves possession of a real, issuer-signed license key:
-//   request_hmac = HMAC(secret, "v2:" + license_id + ":" + fingerprint + ":" + app_id
+//   request_hmac = HMAC(secret, "v2:" + kind + ":" + license_id + ":" + fingerprint + ":" + app_id
 //                               + ":" + timestamp + ":" + sha256hex(license_key))
 //   license_key  = the full "TESS-<payload>.<sig>" key (activate only; "" otherwise)
 // The worker verifies the Ed25519 signature with env.LICENSE_PUBLIC_KEYS
@@ -341,10 +341,10 @@ function b64urlToBytes(str) {
   }
 }
 
-async function verifyRequestHMACv2(licenseId, fingerprint, appId, timestamp, licenseKey, providedHMAC, secret) {
+async function verifyRequestHMACv2(kind, licenseId, fingerprint, appId, timestamp, licenseKey, providedHMAC, secret) {
   if (!secret || typeof providedHMAC !== "string") return false;
   const proof = licenseKey ? await sha256Hex(licenseKey) : "";
-  const message = `v2:${licenseId.toLowerCase()}:${fingerprint}:${appId}:${timestamp}:${proof}`;
+  const message = `v2:${kind}:${licenseId.toLowerCase()}:${fingerprint}:${appId}:${timestamp}:${proof}`;
   const expected = await computeHMAC(message, secret);
   return timingSafeEqual(expected, providedHMAC);
 }
@@ -377,13 +377,16 @@ async function verifyLicenseProof(licenseKey, licenseId, appId, env) {
 // kind: "activate" | "deactivate" | "check". Returns null if authorized, else a Response.
 async function authorizeActivation(body, kind, env, corsHeaders) {
   const { license_id, fingerprint, app_id, timestamp, request_hmac } = body;
+  if (typeof timestamp !== "string" || !/^\d{1,12}$/.test(timestamp)) {
+    return jsonResponse({ error: "invalid timestamp" }, 400, corsHeaders);
+  }
   const v2 = body.v === 2;
   if (v2) {
     const key = kind === "activate" ? body.license_key : "";
     if (kind === "activate" && typeof key !== "string") {
       return jsonResponse({ error: "license proof required" }, 401, corsHeaders);
     }
-    const ok = await verifyRequestHMACv2(license_id, fingerprint, app_id, timestamp, key, request_hmac, env.TRIAL_SECRET);
+    const ok = await verifyRequestHMACv2(kind, license_id, fingerprint, app_id, timestamp, key, request_hmac, env.TRIAL_SECRET);
     if (!ok) return jsonResponse({ error: "unauthorized" }, 401, corsHeaders);
     if (kind === "activate" && !(await verifyLicenseProof(key, license_id, app_id, env))) {
       return jsonResponse({ error: "invalid license proof" }, 401, corsHeaders);
@@ -472,7 +475,7 @@ function isValidLicenseId(id) {
 
 async function handleActivationActivate(request, env, corsHeaders) {
   const body = await request.json();
-  const { license_id, fingerprint, app_id, timestamp, request_hmac } = body;
+  let { license_id, fingerprint, app_id, timestamp, request_hmac } = body;
 
   if (!license_id || !fingerprint || !app_id || !timestamp || !request_hmac) {
     return jsonResponse({ error: "missing fields" }, 400, corsHeaders);
@@ -485,6 +488,10 @@ async function handleActivationActivate(request, env, corsHeaders) {
   if (!isValidFingerprint(fingerprint) || !isValidAppId(app_id)) {
     return jsonResponse({ error: "invalid field format" }, 400, corsHeaders);
   }
+
+  // One canonical spelling per license so case variants cannot open separate seat pools.
+  license_id = license_id.toLowerCase();
+  body.license_id = license_id;
 
   const denied = await authorizeActivation(body, "activate", env, corsHeaders);
   if (denied) return denied;
@@ -582,7 +589,7 @@ async function handleActivationActivate(request, env, corsHeaders) {
 
 async function handleActivationDeactivate(request, env, corsHeaders) {
   const body = await request.json();
-  const { license_id, fingerprint, app_id, timestamp, request_hmac } = body;
+  let { license_id, fingerprint, app_id, timestamp, request_hmac } = body;
 
   if (!license_id || !fingerprint || !app_id || !timestamp || !request_hmac) {
     return jsonResponse({ error: "missing fields" }, 400, corsHeaders);
@@ -595,6 +602,10 @@ async function handleActivationDeactivate(request, env, corsHeaders) {
   if (!isValidFingerprint(fingerprint) || !isValidAppId(app_id)) {
     return jsonResponse({ error: "invalid field format" }, 400, corsHeaders);
   }
+
+  // One canonical spelling per license so case variants cannot open separate seat pools.
+  license_id = license_id.toLowerCase();
+  body.license_id = license_id;
 
   const denied = await authorizeActivation(body, "deactivate", env, corsHeaders);
   if (denied) return denied;
@@ -640,7 +651,7 @@ async function handleActivationDeactivate(request, env, corsHeaders) {
 
 async function handleActivationCheck(request, env, corsHeaders) {
   const body = await request.json();
-  const { license_id, fingerprint, app_id, timestamp, request_hmac } = body;
+  let { license_id, fingerprint, app_id, timestamp, request_hmac } = body;
 
   if (!license_id || !fingerprint || !app_id || !timestamp || !request_hmac) {
     return jsonResponse({ error: "missing fields" }, 400, corsHeaders);
@@ -653,6 +664,10 @@ async function handleActivationCheck(request, env, corsHeaders) {
   if (!isValidFingerprint(fingerprint) || !isValidAppId(app_id)) {
     return jsonResponse({ error: "invalid field format" }, 400, corsHeaders);
   }
+
+  // One canonical spelling per license so case variants cannot open separate seat pools.
+  license_id = license_id.toLowerCase();
+  body.license_id = license_id;
 
   const denied = await authorizeActivation(body, "check", env, corsHeaders);
   if (denied) return denied;

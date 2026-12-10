@@ -52,9 +52,9 @@ async function call(env, path, body) {
 
 const now = () => String(Math.floor(Date.now() / 1000));
 
-async function v2Body({ lid = LID, key = "", fp = FP, ts = now(), secret = SECRET, hmacKey = key } = {}) {
+async function v2Body({ kind = "activate", lid = LID, key = "", fp = FP, ts = now(), secret = SECRET, hmacKey = key } = {}) {
   const proof = hmacKey ? await sha256Hex(hmacKey) : "";
-  const mac = await computeHMAC(`v2:${lid}:${fp}:${APP}:${ts}:${proof}`, secret);
+  const mac = await computeHMAC(`v2:${kind}:${lid}:${fp}:${APP}:${ts}:${proof}`, secret);
   return { v: 2, license_id: lid, fingerprint: fp, app_id: APP, timestamp: ts, request_hmac: mac, ...(key ? { license_key: key } : {}) };
 }
 
@@ -141,16 +141,42 @@ test("v1 and v2 check/deactivate keep working for deployed clients", async () =>
   const env = makeEnv();
   assert.equal((await call(env, "/activation/activate", await v2Body({ key: await makeKey(LID) }))).json.activated, true);
   assert.equal((await call(env, "/activation/check", await v1Body())).json.active, true);
-  assert.equal((await call(env, "/activation/check", await v2Body())).json.active, true);
-  assert.equal((await call(env, "/activation/deactivate", await v2Body())).json.deactivated, true);
-  assert.equal((await call(env, "/activation/check", await v2Body())).json.active, false);
+  assert.equal((await call(env, "/activation/check", await v2Body({ kind: "check" }))).json.active, true);
+  assert.equal((await call(env, "/activation/deactivate", await v2Body({ kind: "deactivate" }))).json.deactivated, true);
+  assert.equal((await call(env, "/activation/check", await v2Body({ kind: "check" }))).json.active, false);
 });
 
 test("cross-implementation vector (must equal the Swift test's expected MAC)", async () => {
   const mac = await computeHMAC(
-    `v2:${LID}:${FP}:com.example.app:1700000000:${await sha256Hex("TESS-x.y")}`,
+    `v2:activate:${LID}:${FP}:com.example.app:1700000000:${await sha256Hex("TESS-x.y")}`,
     "test-secret"
   );
 
-  assert.equal(mac, "BxN44ktDzSWHSlhbDQ7otG7lZCt9w6DVcNlF8F09i2g=");
+  assert.equal(mac, "0Y0lB0VIkIj+2vb1KrvnW4yw3wOfGwGkXja2qGCpG2w=");
+});
+
+test("a check MAC cannot be replayed as a deactivate", async () => {
+  const env = makeEnv();
+  await call(env, "/activation/activate", await v2Body({ key: await makeKey(LID) }));
+  const r = await call(env, "/activation/deactivate", await v2Body({ kind: "check" }));
+  assert.equal(r.status, 401);
+});
+
+test("non-numeric / malformed timestamps are rejected", async () => {
+  const env = makeEnv();
+  for (const ts of ["x", "", "1e9", "-5", "99999999999999"]) {
+    const r = await call(env, "/activation/check", await v2Body({ kind: "check", ts }));
+    assert.equal(r.status, 400, ts);
+  }
+});
+
+test("uppercase license_id shares the lowercase seat pool", async () => {
+  const env = makeEnv({ MAX_DEVICES: "1" });
+  const key = await makeKey(LID);
+  assert.equal((await call(env, "/activation/activate", await v2Body({ key }))).json.activated, true);
+  const upper = LID.toUpperCase();
+  const fp2 = "b".repeat(64);
+  const r = await call(env, "/activation/activate", await v2Body({ key, lid: upper, fp: fp2 }));
+  assert.equal(r.status, 200);
+  assert.equal(r.json.activated, false);
 });

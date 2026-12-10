@@ -19,6 +19,7 @@ Secrets history (gitleaks, 79 commits): 7 hits, all false positives (a placehold
 
 ## Fixed 2026-12-10 (was "owner action pending")
 - Activation v2: request HMAC now covers license_id (and a SHA-256 of the license key); `/activation/activate` additionally requires the issuer-signed TESS key, verified server-side with Ed25519 against `LICENSE_PUBLIC_KEYS`, `lid` must match, unexpired. Missing key/config fails closed. Legacy v1 activate returns 426 unless `ALLOW_LEGACY_ACTIVATE=true`; v1 check/deactivate still accepted. Client sends v2 (`ActivationManager.requestHMACv2`). Tests: `Tools/test/activation.test.mjs` (13), Swift `testRequestHMACv2*` incl. cross-implementation vector.
+- Review-round fixes: license_id lowercased once so case variants share one seat pool (records are keyed by the lowercase UUID the issuer generates); timestamps must be digits only; the action (activate/check/deactivate) is inside the v2 MAC so a captured MAC cannot be replayed on another endpoint. Revocation is deliberately client-side (activation proof checks signature, lid, expiry only).
 - Deploy order (needs the Cloudflare login): set `LICENSE_PUBLIC_KEYS`, deploy worker with `ALLOW_LEGACY_ACTIVATE="true"`, ship app updates, then unset it. TRIAL_SECRET was not touched.
 - Optional: configure a revocation signature verifier in every host app so the list does not depend on TLS alone.
 
