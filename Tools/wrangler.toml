@@ -22,3 +22,7 @@ id = "REPLACE_WITH_KV_NAMESPACE_ID"
 #   npx wrangler secret put TRIAL_SECRET
 #   npx wrangler secret put RESPONSE_SIGNING_KEY       # Ed25519 private key (base64, 32 bytes) for signing responses
 #   npx wrangler secret put ALLOWED_ORIGIN              # CORS origin (e.g. "https://yourdomain.com"), leave empty to disable CORS
+#   npx wrangler secret put LICENSE_PUBLIC_KEYS         # (not secret, but set the same way) JSON {"<app_id>": "<base64 Ed25519 license public key>"}; REQUIRED for activation v2
+#
+# Activation v2 rollout: set LICENSE_PUBLIC_KEYS, deploy the worker with ALLOW_LEGACY_ACTIVATE="true"
+# ([vars]) while clients update, then remove ALLOW_LEGACY_ACTIVATE so old clients can no longer claim seats.

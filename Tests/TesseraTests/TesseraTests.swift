@@ -102,6 +102,35 @@ final class TesseraTests: XCTestCase {
         XCTAssertFalse(TesseraState.revoked(license, message: nil).isUnlocked)
         XCTAssertFalse(TesseraState.unlicensed.isUnlocked)
     }
+
+    // MARK: - Activation request v2
+
+    func testRequestHMACv2BindsLicenseID() {
+        let a = ActivationManager.requestHMACv2(secret: "s", licenseID: "AAAA", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil)
+        let b = ActivationManager.requestHMACv2(secret: "s", licenseID: "BBBB", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil)
+        XCTAssertNotEqual(a, b)
+        XCTAssertEqual(a, ActivationManager.requestHMACv2(secret: "s", licenseID: "aaaa", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil))
+    }
+
+    func testRequestHMACv2BindsLicenseKeyAndSecret() {
+        let base = ActivationManager.requestHMACv2(secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.b")
+        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.c"))
+        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(secret: "t", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: "TESS-a.b"))
+        XCTAssertNotEqual(base, ActivationManager.requestHMACv2(secret: "s", licenseID: "l", fingerprint: "f", appID: "app", timestamp: "1", licenseKey: nil))
+    }
+
+    func testRequestHMACv2MatchesWorkerVector() {
+        // Same vector is asserted by Tools/test/activation.test.mjs (cross-implementation check).
+        let mac = ActivationManager.requestHMACv2(secret: "test-secret", licenseID: "11111111-2222-3333-4444-555555555555", fingerprint: String(repeating: "a", count: 64), appID: "com.example.app", timestamp: "1700000000", licenseKey: "TESS-x.y")
+        XCTAssertEqual(mac, "BxN44ktDzSWHSlhbDQ7otG7lZCt9w6DVcNlF8F09i2g=")
+    }
+
+    func testRequestBodyEncodesVersionAsNumber() throws {
+        let data = try XCTUnwrap(ActivationManager.encodeBody(["v": "2", "license_id": "x"]))
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(obj["v"] as? Int, 2)
+        XCTAssertEqual(obj["license_id"] as? String, "x")
+    }
 }
 
 // Make TesseraError Equatable for test assertions

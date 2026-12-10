@@ -79,7 +79,7 @@ struct ActivationManager {
     }
 
     /// Activate this device for a license. Requires network connectivity.
-    func activate(licenseID: String) async -> ActivationResult {
+    func activate(licenseID: String, licenseKey: String) async -> ActivationResult {
         guard isEnabled else { return .activated(deviceCount: 1, maxDevices: 0) }
 
         guard let fingerprint = hardwareFingerprint else {
@@ -89,7 +89,8 @@ struct ActivationManager {
         let result = await callActivationEndpoint(
             path: "activation/activate",
             licenseID: licenseID,
-            fingerprint: fingerprint
+            fingerprint: fingerprint,
+            licenseKey: licenseKey
         )
 
         switch result {
@@ -285,14 +286,26 @@ struct ActivationManager {
     private func callActivationEndpoint(
         path: String,
         licenseID: String,
-        fingerprint: String
+        fingerprint: String,
+        licenseKey: String? = nil
     ) async -> Result<ActivationResponse, Error> {
         guard let baseURL = configuration.trialRegistryURL else {
             return .failure(TesseraError.activationLimitReached(maxDevices: 0))
         }
 
         let timestamp = String(Int(Date().timeIntervalSince1970))
-        guard let requestHMAC = computeRequestHMAC(fingerprint: fingerprint, timestamp: timestamp) else {
+        guard let secret = configuration.trialRegistrySecret else {
+            return .failure(TesseraError.activationLimitReached(maxDevices: 0))
+        }
+        let requestHMAC = Self.requestHMACv2(
+            secret: secret,
+            licenseID: licenseID,
+            fingerprint: fingerprint,
+            appID: configuration.appIdentifier,
+            timestamp: timestamp,
+            licenseKey: licenseKey
+        )
+        guard !requestHMAC.isEmpty else {
             return .failure(TesseraError.activationLimitReached(maxDevices: 0))
         }
 
@@ -302,14 +315,16 @@ struct ActivationManager {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 10
 
-        let body: [String: String] = [
+        var body: [String: String] = [
+            "v": "2",
             "license_id": licenseID,
             "fingerprint": fingerprint,
             "app_id": configuration.appIdentifier,
             "timestamp": timestamp,
             "request_hmac": requestHMAC
         ]
-        request.httpBody = try? JSONEncoder().encode(body)
+        if let licenseKey { body["license_key"] = licenseKey }
+        request.httpBody = Self.encodeBody(body)
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -325,12 +340,30 @@ struct ActivationManager {
 
     // MARK: - HMAC
 
-    private func computeRequestHMAC(fingerprint: String, timestamp: String) -> String? {
-        guard let secret = configuration.trialRegistrySecret else { return nil }
-        let message = "\(fingerprint):\(configuration.appIdentifier):\(timestamp)"
-        let key = SymmetricKey(data: Data(secret.utf8))
-        let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: key)
+    /// v2 request MAC. Binds the license ID and (for activation) a hash of the
+    /// signed license key, so a seat cannot be claimed with just the shared secret.
+    /// message = "v2:<lid lowercased>:<fingerprint>:<app_id>:<timestamp>:<sha256hex(key) or empty>"
+    static func requestHMACv2(
+        secret: String,
+        licenseID: String,
+        fingerprint: String,
+        appID: String,
+        timestamp: String,
+        licenseKey: String?
+    ) -> String {
+        let proof = licenseKey.map { key in
+            SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        } ?? ""
+        let message = "v2:\(licenseID.lowercased()):\(fingerprint):\(appID):\(timestamp):\(proof)"
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: SymmetricKey(data: Data(secret.utf8)))
         return Data(mac).base64EncodedString()
+    }
+
+    /// The server's request is a JSON object of strings; `v` is sent as the number 2.
+    static func encodeBody(_ fields: [String: String]) -> Data? {
+        var object: [String: Any] = fields
+        if fields["v"] == "2" { object["v"] = 2 }
+        return try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 }
 

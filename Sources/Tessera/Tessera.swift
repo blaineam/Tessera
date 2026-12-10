@@ -175,7 +175,7 @@ public final class Tessera: ObservableObject {
 
         // Register device activation (if seat limiting is enabled)
         if activationManager.isEnabled {
-            let result = await activationManager.activate(licenseID: verifiedLicense.lid)
+            let result = await activationManager.activate(licenseID: verifiedLicense.lid, licenseKey: rawKey)
             switch result {
             case .activated, .alreadyActive:
                 break // Success — proceed

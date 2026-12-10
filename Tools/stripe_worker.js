@@ -29,6 +29,8 @@
  *   TRIAL_SECRET           — Shared secret for trial + activation API authentication
  *   MAX_DEVICES            — Maximum devices per license (default: 3)
  *   ALLOWED_ORIGIN         — Allowed CORS origin (default: none — native apps don't need CORS)
+ *   LICENSE_PUBLIC_KEYS    — JSON {"<app_id>": "<base64 Ed25519 public key>"}; activation v2 verifies the license key against it
+ *   ALLOW_LEGACY_ACTIVATE  — "true" lets pre-v2 clients activate (migration only; leave unset)
  *   RESPONSE_SIGNING_KEY   — Ed25519 private key (base64, 32 bytes) for signing API responses
  *
  * KV Namespace binding:
@@ -37,6 +39,14 @@
  * Deploy:
  *   npx wrangler deploy --name tessera
  */
+
+export {
+  authorizeActivation,
+  verifyLicenseProof,
+  verifyRequestHMACv2,
+  verifyRequestHMAC,
+  computeHMAC
+};
 
 export default {
   async fetch(request, env) {
@@ -302,6 +312,91 @@ async function verifyRequestHMAC(fingerprint, appId, timestamp, providedHMAC, se
   return timingSafeEqual(expectedHMAC, providedHMAC);
 }
 
+// --- Activation request authentication (v2) ---
+//
+// v2 binds license_id into the request HMAC and, for /activation/activate,
+// proves possession of a real, issuer-signed license key:
+//   request_hmac = HMAC(secret, "v2:" + license_id + ":" + fingerprint + ":" + app_id
+//                               + ":" + timestamp + ":" + sha256hex(license_key))
+//   license_key  = the full "TESS-<payload>.<sig>" key (activate only; "" otherwise)
+// The worker verifies the Ed25519 signature with env.LICENSE_PUBLIC_KEYS
+// (JSON {"<app_id>": "<base64 32-byte public key>"}) and requires payload.lid to
+// equal license_id. Anything missing or malformed fails closed.
+// Legacy v1 (license_id not covered) is accepted for check/deactivate only, and for
+// activate only when env.ALLOW_LEGACY_ACTIVATE === "true" (migration escape hatch).
+
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function b64urlToBytes(str) {
+  if (typeof str !== "string" || !/^[A-Za-z0-9_-]*$/.test(str)) return null;
+  let b = str.replace(/-/g, "+").replace(/_/g, "/");
+  while (b.length % 4) b += "=";
+  try {
+    return Uint8Array.from(atob(b), c => c.charCodeAt(0));
+  } catch (_) {
+    return null;
+  }
+}
+
+async function verifyRequestHMACv2(licenseId, fingerprint, appId, timestamp, licenseKey, providedHMAC, secret) {
+  if (!secret || typeof providedHMAC !== "string") return false;
+  const proof = licenseKey ? await sha256Hex(licenseKey) : "";
+  const message = `v2:${licenseId.toLowerCase()}:${fingerprint}:${appId}:${timestamp}:${proof}`;
+  const expected = await computeHMAC(message, secret);
+  return timingSafeEqual(expected, providedHMAC);
+}
+
+// Returns true only if licenseKey is a validly signed Tessera key whose lid == licenseId.
+async function verifyLicenseProof(licenseKey, licenseId, appId, env) {
+  try {
+    if (typeof licenseKey !== "string" || licenseKey.length > 2048 || !licenseKey.startsWith("TESS-")) return false;
+    const keys = safeJsonParse(env.LICENSE_PUBLIC_KEYS || "", null);
+    const pubB64 = keys && typeof keys === "object" ? keys[appId] : null;
+    if (typeof pubB64 !== "string") return false;
+    const parts = licenseKey.slice(5).split(".");
+    if (parts.length !== 2) return false;
+    const payload = b64urlToBytes(parts[0]);
+    const sig = b64urlToBytes(parts[1]);
+    if (!payload || !sig || sig.length !== 64) return false;
+    const pub = Uint8Array.from(atob(pubB64), c => c.charCodeAt(0));
+    if (pub.length !== 32) return false;
+    const key = await crypto.subtle.importKey("raw", pub, { name: "Ed25519" }, false, ["verify"]);
+    if (!(await crypto.subtle.verify("Ed25519", key, sig, payload))) return false;
+    const claims = safeJsonParse(new TextDecoder().decode(payload), null);
+    if (!claims || typeof claims.lid !== "string" || claims.lid.toLowerCase() !== licenseId.toLowerCase()) return false;
+    if (claims.exp && claims.exp > 0 && Date.now() / 1000 > claims.exp) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// kind: "activate" | "deactivate" | "check". Returns null if authorized, else a Response.
+async function authorizeActivation(body, kind, env, corsHeaders) {
+  const { license_id, fingerprint, app_id, timestamp, request_hmac } = body;
+  const v2 = body.v === 2;
+  if (v2) {
+    const key = kind === "activate" ? body.license_key : "";
+    if (kind === "activate" && typeof key !== "string") {
+      return jsonResponse({ error: "license proof required" }, 401, corsHeaders);
+    }
+    const ok = await verifyRequestHMACv2(license_id, fingerprint, app_id, timestamp, key, request_hmac, env.TRIAL_SECRET);
+    if (!ok) return jsonResponse({ error: "unauthorized" }, 401, corsHeaders);
+    if (kind === "activate" && !(await verifyLicenseProof(key, license_id, app_id, env))) {
+      return jsonResponse({ error: "invalid license proof" }, 401, corsHeaders);
+    }
+    return null;
+  }
+  if (kind === "activate" && env.ALLOW_LEGACY_ACTIVATE !== "true") {
+    return jsonResponse({ error: "client update required" }, 426, corsHeaders);
+  }
+  const ok = await verifyRequestHMAC(fingerprint, app_id, timestamp, request_hmac, env.TRIAL_SECRET);
+  return ok ? null : jsonResponse({ error: "unauthorized" }, 401, corsHeaders);
+}
+
 async function computeResponseHMAC(action, fingerprint, nonce, registeredAt, secret) {
   const message = `${action}:${fingerprint}:${nonce}:${registeredAt}`;
   return computeHMAC(message, secret);
@@ -391,10 +486,8 @@ async function handleActivationActivate(request, env, corsHeaders) {
     return jsonResponse({ error: "invalid field format" }, 400, corsHeaders);
   }
 
-  const validRequest = await verifyRequestHMAC(fingerprint, app_id, timestamp, request_hmac, env.TRIAL_SECRET);
-  if (!validRequest) {
-    return jsonResponse({ error: "unauthorized" }, 401, corsHeaders);
-  }
+  const denied = await authorizeActivation(body, "activate", env, corsHeaders);
+  if (denied) return denied;
 
   const now = Math.floor(Date.now() / 1000);
   if (Math.abs(now - parseInt(timestamp)) > 300) {
@@ -503,10 +596,8 @@ async function handleActivationDeactivate(request, env, corsHeaders) {
     return jsonResponse({ error: "invalid field format" }, 400, corsHeaders);
   }
 
-  const validRequest = await verifyRequestHMAC(fingerprint, app_id, timestamp, request_hmac, env.TRIAL_SECRET);
-  if (!validRequest) {
-    return jsonResponse({ error: "unauthorized" }, 401, corsHeaders);
-  }
+  const denied = await authorizeActivation(body, "deactivate", env, corsHeaders);
+  if (denied) return denied;
 
   const now = Math.floor(Date.now() / 1000);
   if (Math.abs(now - parseInt(timestamp)) > 300) {
@@ -563,10 +654,8 @@ async function handleActivationCheck(request, env, corsHeaders) {
     return jsonResponse({ error: "invalid field format" }, 400, corsHeaders);
   }
 
-  const validRequest = await verifyRequestHMAC(fingerprint, app_id, timestamp, request_hmac, env.TRIAL_SECRET);
-  if (!validRequest) {
-    return jsonResponse({ error: "unauthorized" }, 401, corsHeaders);
-  }
+  const denied = await authorizeActivation(body, "check", env, corsHeaders);
+  if (denied) return denied;
 
   const now = Math.floor(Date.now() / 1000);
   if (Math.abs(now - parseInt(timestamp)) > 300) {
