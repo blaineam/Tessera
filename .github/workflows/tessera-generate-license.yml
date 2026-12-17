@@ -139,7 +139,7 @@ jobs:
           fi
 
       - name: Checkout this repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
 
       - name: Set up Python
         uses: actions/setup-python@v7
