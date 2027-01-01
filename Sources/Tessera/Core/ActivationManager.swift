@@ -252,29 +252,16 @@ struct ActivationManager {
 
     // MARK: - Response Verification
 
-    /// Verify a server response using Ed25519 signature (preferred) or HMAC (fallback).
+    /// Verify a server response: Ed25519 when a key is configured, HMAC otherwise.
     private func verifyResponse(_ response: ActivationResponse, fingerprint: String, action: String) -> Bool {
-        // The activation endpoints use empty registeredAt in the HMAC message
-        let message = "\(action):\(fingerprint):\(response.nonce):"
-
-        // Prefer Ed25519 signature verification (asymmetric — can't be forged from client)
-        if let verifier = responseVerifier,
-           let sigBase64 = response.ed25519_sig,
-           let sigData = Data(base64Encoded: sigBase64),
-           let msgData = message.data(using: .utf8) {
-            return verifier.publicKey.isValidSignature(sigData, for: msgData)
-        }
-
-        // Fallback to HMAC verification (symmetric — weaker but still validates)
-        return verifyResponseHMAC(response: response, fingerprint: fingerprint, action: action)
-    }
-
-    private func verifyResponseHMAC(response: ActivationResponse, fingerprint: String, action: String) -> Bool {
-        guard let secret = configuration.trialRegistrySecret else { return false }
-        let message = "\(action):\(fingerprint):\(response.nonce):"
-        let key = SymmetricKey(data: Data(secret.utf8))
-        guard let expectedMAC = Data(base64Encoded: response.hmac) else { return false }
-        return HMAC<SHA256>.isValidAuthenticationCode(expectedMAC, authenticating: Data(message.utf8), using: key)
+        // The activation endpoints use empty registeredAt in the signed message
+        ResponseAuthentication.isAuthentic(
+            message: "\(action):\(fingerprint):\(response.nonce):",
+            ed25519Signature: response.ed25519_sig,
+            hmac: response.hmac,
+            publicKey: responseVerifier?.publicKey,
+            secret: configuration.trialRegistrySecret
+        )
     }
 
     // MARK: - Networking

@@ -220,32 +220,16 @@ struct TrialManager {
         return Data(mac).base64EncodedString()
     }
 
-    /// Verify a server response using Ed25519 signature (preferred) or HMAC (fallback).
+    /// Verify a server response: Ed25519 when a key is configured, HMAC otherwise.
     private func verifyResponse(_ response: TrialRegistryResponse, fingerprint: String, action: String) -> Bool {
         let registeredAt = response.registered_at ?? ""
-        let message = "\(action):\(fingerprint):\(response.nonce):\(registeredAt)"
-
-        // Prefer Ed25519 signature verification (asymmetric — can't be forged from client)
-        if let verifier = responseVerifier,
-           let sigBase64 = response.ed25519_sig,
-           let sigData = Data(base64Encoded: sigBase64),
-           let msgData = message.data(using: .utf8) {
-            return verifier.publicKey.isValidSignature(sigData, for: msgData)
-        }
-
-        // Fallback to HMAC verification (symmetric — weaker but still validates)
-        return verifyResponseHMAC(response: response, fingerprint: fingerprint, action: action)
-    }
-
-    private func verifyResponseHMAC(response: TrialRegistryResponse, fingerprint: String, action: String) -> Bool {
-        guard let secret = configuration.trialRegistrySecret else { return false }
-
-        let registeredAt = response.registered_at ?? ""
-        let message = "\(action):\(fingerprint):\(response.nonce):\(registeredAt)"
-        let key = SymmetricKey(data: Data(secret.utf8))
-
-        guard let expectedMAC = Data(base64Encoded: response.hmac) else { return false }
-        return HMAC<SHA256>.isValidAuthenticationCode(expectedMAC, authenticating: Data(message.utf8), using: key)
+        return ResponseAuthentication.isAuthentic(
+            message: "\(action):\(fingerprint):\(response.nonce):\(registeredAt)",
+            ed25519Signature: response.ed25519_sig,
+            hmac: response.hmac,
+            publicKey: responseVerifier?.publicKey,
+            secret: configuration.trialRegistrySecret
+        )
     }
 
     private func queryTrialRegistry(fingerprint: String) async -> ServerTrialResult {
