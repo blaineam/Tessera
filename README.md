@@ -157,6 +157,10 @@ Create the licensing data files in your Site directory:
 mkdir -p Site/apps/myapp/licensing
 echo '{"licenses":[],"updated":""}' > Site/apps/myapp/licensing/licenses.json
 echo '{"revoked":[],"messages":{},"updated":""}' > Site/apps/myapp/licensing/revoked.json
+python3 Tools/tessera_cli.py sign-revocation-list \
+    --private-key keys/private.pem --revoked-file Site/apps/myapp/licensing/revoked.json
+# Your base64 public key (the one embedded in the app); CI verifies the list against it
+echo 'YOUR_PUBLIC_KEY_BASE64' > Site/apps/myapp/licensing/public_key.txt
 ```
 
 ### 6. Add the app to the workflow
@@ -325,9 +329,20 @@ Revoked licenses are enforced via a static `revoked.json` file:
   "messages": {
     "license-uuid-1": "Transferred to a new key"
   },
-  "updated": "2026-04-05T12:00:00Z"
+  "updated": "2026-04-05T12:00:00Z",
+  "signature": "<base64 Ed25519 signature>"
 }
 ```
+
+The signature is required: apps ignore a list that is unsigned or does not verify against their license public key. Change the list with the dashboard (signing key set in Settings) or the CLI:
+
+```bash
+python3 Tools/tessera_cli.py revoke --license-id <uuid> \
+    --revoked-file Site/apps/myapp/licensing/revoked.json --private-key keys/private.pem
+python3 Tools/tessera_cli.py verify-revocations   # also run by CI
+```
+
+For a list that is already committed, the "Tessera: Sign Revocation List" workflow signs it with the repository secret.
 
 ### Instant enforcement
 
@@ -370,12 +385,14 @@ Customer → Checkout Page → Stripe → Webhook → Cloudflare Worker → GitH
    ```
 4. **Add the webhook URL** in Stripe Dashboard → Webhooks:
    - URL: `https://tessera-stripe.yourname.workers.dev/webhook`
-   - Events: `checkout.session.completed`, `invoice.paid`, `customer.subscription.deleted`
+   - Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid`, `customer.subscription.deleted`
 
-5. **Set metadata on your Stripe Prices** (in the Stripe Dashboard):
-   - `tier`: `personal`, `pro`, or `team`
+5. **Set metadata on the Checkout Session** (on the Payment Link, or when your server creates the session). Price metadata is not copied to the session:
+   - `tier`: `personal`, `pro`, or `team` (required; without it no license is issued)
    - `duration_days`: `365` (or `30` for monthly)
    - `features`: `0`
+
+A license is issued only when the session's `payment_status` is `paid`, once per session. The client-only `redirectToCheckout` call in the `checkout.html` template cannot set session metadata, so replace it with a Payment Link or a server-created session.
 
 ---
 

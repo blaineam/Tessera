@@ -50,6 +50,12 @@ Create a `revoked.json` file at a URL you control:
 }
 ```
 
+Then sign it. Apps ignore an unsigned list:
+
+```bash
+python3 Tools/tessera_cli.py sign-revocation-list --private-key keys/private.pem --revoked-file revoked.json
+```
+
 Good hosting options:
 - **Your domain** (recommended): `https://yourdomain.com/licensing/revoked.json`
 - **GitHub Pages**: `https://username.github.io/repo/revoked.json`
