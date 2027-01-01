@@ -180,7 +180,7 @@ input:focus, select:focus { border-color:var(--accent); }
         <div class="form-group">
             <label>Ed25519 Private Key (PEM)</label>
             <textarea id="setupSigningKey" rows="3" style="width:100%;font-family:'SF Mono',Menlo,monospace;font-size:11px;" placeholder="-----BEGIN PRIVATE KEY-----&#10;MC4CAQAwBQYDK2VwBCIEI...&#10;-----END PRIVATE KEY-----"></textarea>
-            <div class="hint">Paste your private key to generate signed licenses from the dashboard. Stored locally only — never sent anywhere.</div>
+            <div class="hint">Paste your private key to generate signed licenses and to revoke them from the dashboard. Stored locally only — never sent anywhere.</div>
         </div>
         <button class="btn btn-primary" onclick="connect()" style="width:100%;margin-top:8px;">Connect</button>
     </div>
@@ -325,7 +325,7 @@ input:focus, select:focus { border-color:var(--accent); }
         <div class="form-group">
             <label>Ed25519 Private Key (PEM)</label>
             <textarea id="settingsSigningKey" rows="3" style="width:100%;font-family:'SF Mono',Menlo,monospace;font-size:11px;" placeholder="Paste to enable license generation from dashboard"></textarea>
-            <div class="hint" style="font-size:11px;color:var(--text-dim);margin-top:2px;">Stored locally only. Leave blank to disable dashboard signing.</div>
+            <div class="hint" style="font-size:11px;color:var(--text-dim);margin-top:2px;">Stored locally only. Leave blank to disable dashboard signing (revoking then needs the CLI).</div>
         </div>
         <hr style="border:none;border-top:1px solid var(--glass-border);margin:16px 0;">
         <p style="font-weight:600;font-size:14px;margin-bottom:12px;">Apps</p>
@@ -1247,6 +1247,22 @@ function showKeyOutput(licenseKey, lid, tier, durationDays, email) {
     document.getElementById('keyOutputModal').classList.add('active');
 }
 
+// --- Revocation list signing ---
+// Apps reject an unsigned list, so nothing is committed without a signature.
+// The message must match RevocationChecker.swift and tessera_cli.py.
+async function signRevocationList(pem, list) {
+    const key = await importSigningKey(pem);
+    const message = [...list.revoked].sort().join(',') + ':' + (list.updated || '');
+    const signature = new Uint8Array(await crypto.subtle.sign('Ed25519', key, new TextEncoder().encode(message)));
+    return btoa(String.fromCharCode(...signature));
+}
+
+function requireSigningKey() {
+    const pem = localStorage.getItem('tessera_signing_key');
+    if (!pem) throw new Error('Add this app\'s signing key in Settings to change revocations');
+    return pem;
+}
+
 async function confirmRevoke() {
     const app = activeApp();
     if (!app) return;
@@ -1255,12 +1271,15 @@ async function confirmRevoke() {
     const message = document.getElementById('revokeMessage').value.trim();
 
     try {
+        const signingKeyPem = requireSigningKey();
+
         // Re-fetch latest data to avoid stale SHA conflicts
         await loadData();
 
         if (!revoked.revoked.includes(lid)) revoked.revoked.push(lid);
         if (message) revoked.messages[lid] = message;
         revoked.updated = new Date().toISOString();
+        revoked.signature = await signRevocationList(signingKeyPem, revoked);
 
         const lic = licenses.licenses.find(l => l.lid === lid);
         if (lic) lic.revoked = true;
@@ -1285,11 +1304,13 @@ async function unrevoke(lid) {
     if (!app) return;
 
     try {
+        const signingKeyPem = requireSigningKey();
         await loadData();
 
         revoked.revoked = revoked.revoked.filter(id => id !== lid);
         delete revoked.messages[lid];
         revoked.updated = new Date().toISOString();
+        revoked.signature = await signRevocationList(signingKeyPem, revoked);
 
         const lic = licenses.licenses.find(l => l.lid === lid);
         if (lic) lic.revoked = false;

@@ -1,0 +1,66 @@
+name: "Tessera: Sign Revocation List"
+
+# Re-signs an app's existing revoked.json with the app's private key, checks the
+# result against the committed public key, and commits it. Manual only.
+# Review the list before running: its current contents are what gets signed.
+# The bot commit does not trigger other workflows, so run the Pages deploy after.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "App whose revocation list to sign"
+        required: true
+        type: choice
+        options:
+          - ari
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    env:
+      INPUT_APP: ${{ inputs.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+
+      - name: Install dependencies
+        run: pip install --require-hashes -r Tools/requirements.txt
+
+      - name: Sign and verify
+        env:
+          # One line per app in the `app` choice list (no dynamic secrets[...] lookup).
+          KEY_ARI: ${{ secrets.TESSERA_PRIVATE_KEY_ARI }}
+          KEY_SHARED: ${{ secrets.TESSERA_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEYFILE="$(mktemp)"
+          trap 'shred -u "$KEYFILE" 2>/dev/null || rm -f "$KEYFILE"' EXIT
+          KEY_VAR="KEY_$(echo "$INPUT_APP" | tr '[:lower:]-' '[:upper:]_')"
+          KEY_VALUE="${!KEY_VAR:-}"
+          KEY_VALUE="${KEY_VALUE:-$KEY_SHARED}"
+          if [ -z "$KEY_VALUE" ]; then
+            echo "::error::No private key secret for this app"
+            exit 1
+          fi
+          printf '%s\n' "$KEY_VALUE" > "$KEYFILE"
+          python3 Tools/tessera_cli.py sign-revocation-list \
+            --private-key "$KEYFILE" \
+            --revoked-file "Site/apps/$INPUT_APP/licensing/revoked.json"
+          python3 Tools/tessera_cli.py verify-revocations
+
+      - name: Commit and push
+        run: |
+          git config user.name "tessera[bot]"
+          git config user.email "tessera[bot]@users.noreply.github.com"
+          git add "Site/apps/$INPUT_APP/licensing/revoked.json"
+          git diff --cached --quiet && echo "No changes" && exit 0
+          git commit -m "Tessera: sign revocation list for $INPUT_APP"
+          git push
