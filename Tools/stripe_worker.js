@@ -716,6 +716,8 @@ async function handleStripeWebhook(request, env) {
 
   switch (event.type) {
     case "checkout.session.completed":
+    // Delayed payment methods complete checkout unpaid and report payment later.
+    case "checkout.session.async_payment_succeeded":
       await handleCheckoutCompleted(event.data.object, env);
       break;
     case "invoice.paid":
@@ -734,9 +736,16 @@ async function handleStripeWebhook(request, env) {
 async function handleCheckoutCompleted(session, env) {
   const metadata = session.metadata || {};
 
+  // A license is issued only for a paid session that names an allowed tier.
+  if (session.payment_status !== "paid") return;
+
   // Validate Stripe metadata against allowlists before passing to GitHub dispatch
   const allowedTiers = ["personal", "pro", "team"];
-  const tier = allowedTiers.includes(metadata.tier) ? metadata.tier : "personal";
+  if (!allowedTiers.includes(metadata.tier)) {
+    console.error("Paid checkout session without an allowed metadata.tier; no license issued");
+    return;
+  }
+  const tier = metadata.tier;
 
   const rawDuration = parseInt(metadata.duration_days || "365", 10);
   const durationDays = String(Number.isFinite(rawDuration) && rawDuration >= 0 && rawDuration <= 3650 ? rawDuration : 365);
@@ -752,15 +761,30 @@ async function handleCheckoutCompleted(session, env) {
   const stripeSessionId = isValidStripeId(session.id, "cs") ? session.id : "";
   const stripeCustomerId = isValidStripeId(session.customer, "cus") ? session.customer : "";
 
-  await triggerLicenseGeneration(env, {
-    tier,
-    duration_days: durationDays,
-    features,
-    nickname,
-    customer_email: customerEmail,
-    stripe_session_id: stripeSessionId,
-    stripe_customer_id: stripeCustomerId
-  });
+  // One license per checkout session, however often Stripe delivers the event
+  // (best effort: Workers KV is eventually consistent). The short-lived claim
+  // becomes permanent once the dispatch succeeds, and is released if it fails
+  // so that Stripe's retry can try again.
+  if (!stripeSessionId) return;
+  const claimKey = `stripe_session:${stripeSessionId}`;
+  if (await env.TRIAL_KV.get(claimKey)) return;
+  await env.TRIAL_KV.put(claimKey, "pending", { expirationTtl: 300 });
+
+  try {
+    await triggerLicenseGeneration(env, {
+      tier,
+      duration_days: durationDays,
+      features,
+      nickname,
+      customer_email: customerEmail,
+      stripe_session_id: stripeSessionId,
+      stripe_customer_id: stripeCustomerId
+    });
+  } catch (err) {
+    await env.TRIAL_KV.delete(claimKey);
+    throw err;
+  }
+  await env.TRIAL_KV.put(claimKey, "dispatched");
 }
 
 // Validate a Stripe resource ID format (e.g. sub_xxx, cus_xxx) to prevent URL path injection

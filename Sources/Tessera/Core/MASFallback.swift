@@ -94,6 +94,12 @@ public struct TesseraBuildInfo {
         return env == .production || env == .sandbox
     }
 
+    /// The payload of a StoreKit result, only if StoreKit verified it.
+    static func verifiedValue<T>(_ result: VerificationResult<T>) -> T? {
+        guard case .verified(let value) = result else { return nil }
+        return value
+    }
+
     /// Resolve the distribution environment using StoreKit 2's AppTransaction.
     ///
     /// Call this early (e.g. at the start of `evaluate()`) to determine the
@@ -118,12 +124,13 @@ public struct TesseraBuildInfo {
 
         do {
             let result = try await AppTransaction.shared
+            // Only a verified transaction may set the environment; otherwise
+            // licensing stays enforced.
+            _resolvedEnvironment = verifiedValue(result)?.environment
             switch result {
             case .verified(let transaction):
-                _resolvedEnvironment = transaction.environment
                 logger.notice("Tessera: AppTransaction VERIFIED — environment=\(String(describing: transaction.environment), privacy: .public), bundleID=\(transaction.bundleID, privacy: .public), appID=\(String(describing: transaction.appID), privacy: .public)")
             case .unverified(let transaction, let verificationError):
-                _resolvedEnvironment = transaction.environment
                 logger.warning("Tessera: AppTransaction UNVERIFIED — environment=\(String(describing: transaction.environment), privacy: .public), verificationError=\(String(describing: verificationError), privacy: .public)")
             }
             logger.notice("Tessera: isAppStore=\(isAppStore, privacy: .public)")

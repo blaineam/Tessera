@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
@@ -226,16 +227,9 @@ def cmd_revoke(args):
 
     data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
-    # Sign the revocation list if a private key is provided
-    if args.private_key:
-        private_key = load_private_key(args.private_key)
-        data["signature"] = sign_revocation_list(data, private_key)
-        print(f"Revocation list signed with Ed25519")
-    else:
-        # Remove stale signature if no key provided
-        data.pop("signature", None)
-        print("WARNING: No --private-key provided. Revocation list is UNSIGNED.")
-        print("         Clients with signature verification enabled will reject this list.")
+    # Clients reject unsigned lists, so an unsigned list is never written.
+    data["signature"] = sign_revocation_list(data, load_private_key(args.private_key))
+    print("Revocation list signed with Ed25519")
 
     with open(revoked_file, "w") as f:
         json.dump(data, f, indent=2)
@@ -269,6 +263,53 @@ def cmd_sign_revocation_list(args):
 
     print(f"Revocation list signed ({len(data.get('revoked', []))} entries)")
     print(f"Saved to: {revoked_file}")
+
+
+def check_revocation_list(revoked_file: str, public_key: Ed25519PublicKey):
+    """Return None if the Swift library would accept the list, else the reason."""
+    try:
+        with open(revoked_file, "r") as f:
+            data = json.load(f)
+        ids = data["revoked"]
+        if not all(validate_license_id(lid) for lid in ids):
+            return "contains a license ID that is not a UUID"
+        signature = data.get("signature")
+        if not signature:
+            return "not signed"
+        canonical = f"{','.join(sorted(ids))}:{data.get('updated', '')}"
+        public_key.verify(base64.b64decode(signature, validate=True), canonical.encode("utf-8"))
+    except InvalidSignature:
+        return "signature does not match the app public key"
+    except Exception as e:
+        return f"unreadable ({type(e).__name__})"
+    return None
+
+
+def cmd_verify_revocations(args):
+    """Verify every <apps-dir>/<app>/licensing/revoked.json against that app's public_key.txt."""
+    checked = 0
+    failed = False
+    for app in [args.app] if args.app else sorted(os.listdir(args.apps_dir)):
+        licensing = os.path.join(args.apps_dir, app, "licensing")
+        if not os.path.isdir(licensing):
+            continue
+        checked += 1
+        revoked_file = os.path.join(licensing, "revoked.json")
+        try:
+            public_key = load_public_key(os.path.join(licensing, "public_key.txt"))
+        except Exception:
+            reason = "missing or invalid public_key.txt next to it"
+        else:
+            reason = check_revocation_list(revoked_file, public_key)
+        if reason:
+            failed = True
+            print(f"FAIL {revoked_file}: {reason}", file=sys.stderr)
+        else:
+            print(f"OK   {revoked_file}")
+    if checked == 0:
+        print(f"FAIL no apps found under {args.apps_dir}", file=sys.stderr)
+    if failed or checked == 0:
+        sys.exit(1)
 
 
 def cmd_inspect(args):
@@ -361,12 +402,17 @@ def main():
     rev.add_argument("--license-id", required=True, help="License UUID to revoke")
     rev.add_argument("--message", default="", help="Reason for revocation")
     rev.add_argument("--revoked-file", default="revoked.json", help="Path to revocation list JSON")
-    rev.add_argument("--private-key", default=None, help="Path to Ed25519 private key PEM (signs the revocation list)")
+    rev.add_argument("--private-key", required=True,help="Path to Ed25519 private key PEM (signs the revocation list)")
 
     # -- sign-revocation-list --
     srl = subparsers.add_parser("sign-revocation-list", help="Sign an existing revocation list")
     srl.add_argument("--private-key", required=True, help="Path to Ed25519 private key PEM")
     srl.add_argument("--revoked-file", default="revoked.json", help="Path to revocation list JSON")
+
+    # -- verify-revocations --
+    vr = subparsers.add_parser("verify-revocations", help="Verify every app's revocation list signature")
+    vr.add_argument("--app", default=None, help="Check only this app (default: all)")
+    vr.add_argument("--apps-dir", default="Site/apps", help="Directory holding <app>/licensing (default: Site/apps)")
 
     # -- inspect --
     ins = subparsers.add_parser("inspect", help="Show license info without verifying signature")
@@ -385,6 +431,7 @@ def main():
         "verify": cmd_verify,
         "revoke": cmd_revoke,
         "sign-revocation-list": cmd_sign_revocation_list,
+        "verify-revocations": cmd_verify_revocations,
         "inspect": cmd_inspect,
         "encrypt-pii": cmd_encrypt_pii,
     }
