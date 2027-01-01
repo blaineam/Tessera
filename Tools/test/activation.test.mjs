@@ -131,10 +131,11 @@ test("legacy v1 activate is refused by default and no seat is consumed", async (
   assert.equal(await env.TRIAL_KV.get(`activation:${LID}`), null);
 });
 
-test("legacy v1 activate works only with explicit escape hatch", async () => {
+test("a leftover ALLOW_LEGACY_ACTIVATE setting changes nothing", async () => {
   const env = makeEnv({ ALLOW_LEGACY_ACTIVATE: "true" });
   const r = await call(env, "/activation/activate", await v1Body());
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 426);
+  assert.equal(await env.TRIAL_KV.get(`activation:${LID}`), null);
 });
 
 test("v1 and v2 check/deactivate keep working for deployed clients", async () => {

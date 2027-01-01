@@ -30,7 +30,6 @@
  *   MAX_DEVICES            — Maximum devices per license (default: 3)
  *   ALLOWED_ORIGIN         — Allowed CORS origin (default: none — native apps don't need CORS)
  *   LICENSE_PUBLIC_KEYS    — JSON {"<app_id>": "<base64 Ed25519 public key>"}; activation v2 verifies the license key against it
- *   ALLOW_LEGACY_ACTIVATE  — "true" lets pre-v2 clients activate (migration only; leave unset)
  *   RESPONSE_SIGNING_KEY   — Ed25519 private key (base64, 32 bytes) for signing API responses
  *
  * KV Namespace binding:
@@ -322,8 +321,7 @@ async function verifyRequestHMAC(fingerprint, appId, timestamp, providedHMAC, se
 // The worker verifies the Ed25519 signature with env.LICENSE_PUBLIC_KEYS
 // (JSON {"<app_id>": "<base64 32-byte public key>"}) and requires payload.lid to
 // equal license_id. Anything missing or malformed fails closed.
-// Legacy v1 (license_id not covered) is accepted for check/deactivate only, and for
-// activate only when env.ALLOW_LEGACY_ACTIVATE === "true" (migration escape hatch).
+// Legacy v1 (license_id not covered) is accepted for check/deactivate only.
 
 async function sha256Hex(text) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -393,7 +391,7 @@ async function authorizeActivation(body, kind, env, corsHeaders) {
     }
     return null;
   }
-  if (kind === "activate" && env.ALLOW_LEGACY_ACTIVATE !== "true") {
+  if (kind === "activate") {
     return jsonResponse({ error: "client update required" }, 426, corsHeaders);
   }
   const ok = await verifyRequestHMAC(fingerprint, app_id, timestamp, request_hmac, env.TRIAL_SECRET);
