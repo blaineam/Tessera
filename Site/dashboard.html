@@ -735,7 +735,9 @@ async function ghGet(path) {
     return res.json();
 }
 
-async function ghPut(path, content, sha, message) {
+// retryOnConflict must be false for signed content: replaying it over a newer
+// file would drop the other change under a valid signature.
+async function ghPut(path, content, sha, message, retryOnConflict = true) {
     const body = {
         message,
         content: btoa(unescape(encodeURIComponent(content))),
@@ -748,7 +750,7 @@ async function ghPut(path, content, sha, message) {
         body: JSON.stringify(body)
     });
     // 409 = stale SHA — re-fetch latest and retry once
-    if (res.status === 409) {
+    if (res.status === 409 && retryOnConflict) {
         const fresh = await ghGet(path);
         if (fresh) {
             body.sha = fresh.sha;
@@ -790,12 +792,15 @@ async function loadData() {
         if (revRes) {
             revokedSHA = revRes.sha;
             revoked = JSON.parse(decodeURIComponent(escape(atob(revRes.content.replace(/\n/g, '')))));
+            revoked.messages = revoked.messages || {};
         }
 
         render();
         document.getElementById('app').classList.add('loaded');
+        return true;
     } catch (e) {
         toast('Failed to load: ' + e.message, 'error');
+        return false;
     }
 }
 
@@ -1274,7 +1279,7 @@ async function confirmRevoke() {
         const signingKeyPem = requireSigningKey();
 
         // Re-fetch latest data to avoid stale SHA conflicts
-        await loadData();
+        if (!await loadData()) return;
 
         if (!revoked.revoked.includes(lid)) revoked.revoked.push(lid);
         if (message) revoked.messages[lid] = message;
@@ -1286,7 +1291,7 @@ async function confirmRevoke() {
         licenses.updated = new Date().toISOString();
 
         // Sequential to avoid parallel SHA conflicts
-        const revResult = await ghPut(app.revokedPath, JSON.stringify(revoked, null, 2), revokedSHA, `Revoke license: ${lid.substring(0, 8)}`);
+        const revResult = await ghPut(app.revokedPath, JSON.stringify(revoked, null, 2), revokedSHA, `Revoke license: ${lid.substring(0, 8)}`, false);
         revokedSHA = revResult.content.sha;
         const licResult = await ghPut(app.licensesPath, await encryptedLicensesJSON(), licensesSHA, `Mark revoked: ${lid.substring(0, 8)}`);
         licensesSHA = licResult.content.sha;
@@ -1305,7 +1310,7 @@ async function unrevoke(lid) {
 
     try {
         const signingKeyPem = requireSigningKey();
-        await loadData();
+        if (!await loadData()) return;
 
         revoked.revoked = revoked.revoked.filter(id => id !== lid);
         delete revoked.messages[lid];
@@ -1316,7 +1321,7 @@ async function unrevoke(lid) {
         if (lic) lic.revoked = false;
         licenses.updated = new Date().toISOString();
 
-        const revResult = await ghPut(app.revokedPath, JSON.stringify(revoked, null, 2), revokedSHA, `Unrevoke: ${lid.substring(0, 8)}`);
+        const revResult = await ghPut(app.revokedPath, JSON.stringify(revoked, null, 2), revokedSHA, `Unrevoke: ${lid.substring(0, 8)}`, false);
         revokedSHA = revResult.content.sha;
         const licResult = await ghPut(app.licensesPath, await encryptedLicensesJSON(), licensesSHA, `Unrevoke: ${lid.substring(0, 8)}`);
         licensesSHA = licResult.content.sha;

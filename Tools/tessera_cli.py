@@ -289,7 +289,7 @@ def cmd_verify_revocations(args):
     """Verify every <apps-dir>/<app>/licensing/revoked.json against that app's public_key.txt."""
     checked = 0
     failed = False
-    for app in sorted(os.listdir(args.apps_dir)):
+    for app in [args.app] if args.app else sorted(os.listdir(args.apps_dir)):
         licensing = os.path.join(args.apps_dir, app, "licensing")
         if not os.path.isdir(licensing):
             continue
@@ -411,6 +411,7 @@ def main():
 
     # -- verify-revocations --
     vr = subparsers.add_parser("verify-revocations", help="Verify every app's revocation list signature")
+    vr.add_argument("--app", default=None, help="Check only this app (default: all)")
     vr.add_argument("--apps-dir", default="Site/apps", help="Directory holding <app>/licensing (default: Site/apps)")
 
     # -- inspect --

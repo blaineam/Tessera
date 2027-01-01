@@ -54,7 +54,7 @@ jobs:
           python3 Tools/tessera_cli.py sign-revocation-list \
             --private-key "$KEYFILE" \
             --revoked-file "Site/apps/$INPUT_APP/licensing/revoked.json"
-          python3 Tools/tessera_cli.py verify-revocations
+          python3 Tools/tessera_cli.py verify-revocations --app "$INPUT_APP"
 
       - name: Commit and push
         run: |

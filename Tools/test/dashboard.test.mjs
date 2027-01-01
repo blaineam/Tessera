@@ -15,7 +15,7 @@ const pkcs8 = Buffer.from(await webcrypto.subtle.exportKey("pkcs8", kp.privateKe
 const PEM = `-----BEGIN PRIVATE KEY-----\n${pkcs8}\n-----END PRIVATE KEY-----`;
 
 // Runs the dashboard script against a stub DOM and an in-memory GitHub API.
-function load(signingKey) {
+function load(signingKey, { conflict = false, corrupt = false } = {}) {
   const puts = [];
   const element = () => ({
     value: "", textContent: "", innerHTML: "", style: {},
@@ -47,9 +47,11 @@ function load(signingKey) {
       if (opts.method === "PUT") {
         const text = Buffer.from(JSON.parse(opts.body).content, "base64").toString("utf8");
         puts.push({ name, data: JSON.parse(text) });
+        if (conflict) return { ok: false, status: 409, statusText: "Conflict" };
         return { ok: true, status: 200, json: async () => ({ content: { sha: "next" } }) };
       }
-      const content = Buffer.from(JSON.stringify(files[name])).toString("base64");
+      const body = corrupt && name === "revoked.json" ? "{" : JSON.stringify(files[name]);
+      const content = Buffer.from(body).toString("base64");
       return { ok: true, status: 200, json: async () => ({ sha: "sha", content }) };
     }
   });
@@ -77,6 +79,18 @@ for (const [name, call] of [["revoke", "confirmRevoke()"], ["unrevoke", `unrevok
 
   test(`${name} without a signing key writes nothing`, async () => {
     const { context, puts } = load(null);
+    await vm.runInContext(call, context);
+    assert.equal(puts.length, 0);
+  });
+
+  test(`${name} never replays a signed list over a conflicting change`, async () => {
+    const { context, puts } = load(PEM, { conflict: true });
+    await vm.runInContext(call, context);
+    assert.equal(puts.length, 1);
+  });
+
+  test(`${name} writes nothing when the current list cannot be read`, async () => {
+    const { context, puts } = load(PEM, { corrupt: true });
     await vm.runInContext(call, context);
     assert.equal(puts.length, 0);
   });

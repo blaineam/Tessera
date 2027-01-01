@@ -62,6 +62,13 @@ class RevocationTests(unittest.TestCase):
             json.dump(data, f)
         self.assertNotEqual(self.check().returncode, 0)
 
+    def test_one_app_can_be_checked_alone(self):
+        self.revoke("--private-key", self.private)
+        os.makedirs(os.path.join(self.apps, "other", "licensing"))
+        self.assertNotEqual(self.check().returncode, 0)
+        out = cli("verify-revocations", "--apps-dir", self.apps, "--app", "demo")
+        self.assertEqual(out.returncode, 0, out.stderr)
+
     def test_missing_public_key_fails(self):
         self.revoke("--private-key", self.private)
         os.remove(self.public)
