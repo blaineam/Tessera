@@ -6,7 +6,8 @@ import { webcrypto } from "node:crypto";
 import vm from "node:vm";
 
 const html = readFileSync(new URL("../../Site/dashboard.html", import.meta.url), "utf8");
-const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+// The one inline script block (our own file, so plain string search is enough).
+const script = html.slice(html.indexOf("<script>") + "<script>".length, html.lastIndexOf("</script>"));
 const LID = "11111111-2222-3333-4444-555555555555";
 
 const kp = await webcrypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
